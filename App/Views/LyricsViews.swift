@@ -63,13 +63,20 @@ struct SyncNudgeBar: View {
             .accessibilityLabel("Testo più tardi di mezzo secondo")
 
             Button {
-                model.syncOffset = 0
+                if model.currentTrack != nil { model.resetSongOffset() } else { model.syncOffset = 0 }
             } label: {
-                Text(String(format: "%+.2f s", model.syncOffset))
-                    .font(.caption.monospacedDigit())
-                    .frame(minWidth: 64)
+                VStack(spacing: 0) {
+                    Text(String(format: "%+.2f s", model.currentTrack != nil ? model.songOffset : model.syncOffset))
+                        .font(.caption.monospacedDigit())
+                    if model.currentTrack != nil {
+                        Text("questa canzone")
+                            .font(.system(size: 9))
+                            .opacity(0.6)
+                    }
+                }
+                .frame(minWidth: 72)
             }
-            .accessibilityLabel("Anticipo del testo, tocca per azzerare")
+            .accessibilityLabel("Correzione del testo per questa canzone, tocca per azzerare")
 
             Button { model.nudgeSyncOffset(by: 0.5) } label: {
                 Label("Anticipa", systemImage: "plus")

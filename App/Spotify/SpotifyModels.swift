@@ -21,6 +21,8 @@ struct PlaybackSnapshot: Equatable {
     /// Posizione nel brano (secondi) al momento `referenceDate`.
     let progress: TimeInterval
     let referenceDate: Date
+    /// Quanto ha impiegato la risposta di Spotify (secondi). Se è lunga, la posizione è poco affidabile.
+    var roundTrip: TimeInterval = 0
 
     func estimatedProgress(at date: Date) -> TimeInterval {
         guard let track else { return 0 }

@@ -25,7 +25,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Sincronizzazione")
                 } footer: {
-                    Text("Se il testo arriva in ritardo rispetto alla voce, aumenta l'anticipo; se arriva troppo presto, diminuiscilo.")
+                    Text("Vale per tutte le canzoni. Se il testo arriva in ritardo rispetto alla voce, aumenta l'anticipo; se arriva troppo presto, diminuiscilo. I tasti − e + nella schermata del testo correggono invece solo la canzone in corso, e Lyrics se lo ricorda.")
                 }
 
                 Section("Schermo") {
@@ -94,6 +94,23 @@ struct SettingsView: View {
                     Text("Diagnostica")
                 } footer: {
                     Text("Se il testo sulla schermata di blocco si ferma, guarda qui l'orario dell'ultimo controllo a iPhone bloccato e mandalo a chi ti aiuta con l'app.")
+                }
+
+                Section {
+                    if EventLog.shared.entries.isEmpty {
+                        Text("Nessun evento registrato")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(EventLog.shared.entries.enumerated()), id: \.offset) { _, entry in
+                            Text(entry)
+                                .font(.caption.monospacedDigit())
+                        }
+                        Button("Svuota il registro", role: .destructive) { EventLog.shared.clear() }
+                    }
+                } header: {
+                    Text("Registro eventi")
+                } footer: {
+                    Text("Il più recente in alto. Se il testo si blocca, fai uno screenshot di questa lista appena puoi.")
                 }
 
                 Section("Fonti") {

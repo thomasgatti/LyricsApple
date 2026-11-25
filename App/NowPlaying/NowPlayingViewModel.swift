@@ -101,6 +101,7 @@ final class NowPlayingViewModel {
     @ObservationIgnored private var lastQueueRefresh = Date.distantPast
     static let queueRefreshInterval: TimeInterval = 30
     @ObservationIgnored private var consecutiveErrors = 0
+    @ObservationIgnored private var lastSuccessfulPoll: Date?
 
     init(auth: SpotifyAuthService, lyricsProvider: any LyricsProvider = LRCLIBProvider()) {
         self.auth = auth
@@ -118,9 +119,37 @@ final class NowPlayingViewModel {
     }
 
     /// Tasti rapidi nella schermata del testo: sposta l'anticipo di `delta` secondi (limitato a ±5 s).
+    /// Con una canzone in riproduzione la correzione vale solo per quella canzone e viene ricordata
+    /// (lo stesso testo su LRCLIB può essere sfasato di qualche secondo rispetto alla versione su Spotify).
     func nudgeSyncOffset(by delta: TimeInterval) {
-        let rounded = ((syncOffset + delta) * 4).rounded() / 4 // passi di 0,25 s
-        syncOffset = min(5, max(-5, rounded))
+        if let id = currentTrack?.id {
+            setSongOffset(Self.clampedOffset(songOffset + delta), for: id)
+        } else {
+            syncOffset = Self.clampedOffset(syncOffset + delta)
+        }
+    }
+
+    static func clampedOffset(_ value: TimeInterval) -> TimeInterval {
+        min(5, max(-5, (value * 4).rounded() / 4)) // passi di 0,25 s
+    }
+
+    /// Correzioni ricordate per singola canzone (ID Spotify → secondi).
+    private(set) var songOffsets: [String: TimeInterval] =
+        UserDefaults.standard.dictionary(forKey: "songOffsets") as? [String: TimeInterval] ?? [:]
+
+    /// Correzione della canzone in riproduzione (0 se non impostata).
+    var songOffset: TimeInterval {
+        currentTrack.flatMap { songOffsets[$0.id] } ?? 0
+    }
+
+    func resetSongOffset() {
+        if let id = currentTrack?.id { setSongOffset(0, for: id) }
+    }
+
+    private func setSongOffset(_ value: TimeInterval, for id: String) {
+        songOffsets[id] = value == 0 ? nil : value
+        UserDefaults.standard.set(songOffsets, forKey: "songOffsets")
+        widgetPublisher.invalidate()
     }
 
     // MARK: - Stato derivato
@@ -134,7 +163,7 @@ final class NowPlayingViewModel {
     var lyricsSourceName: String { lyricsService.sourceName }
 
     func playbackPosition(at date: Date) -> TimeInterval {
-        (snapshot?.estimatedProgress(at: date) ?? 0) + syncOffset
+        (snapshot?.estimatedProgress(at: date) ?? 0) + syncOffset + songOffset
     }
 
     func currentLineIndex(at date: Date) -> Int? {
@@ -157,6 +186,7 @@ final class NowPlayingViewModel {
 
     /// L'app torna in primo piano: riparte il controllo su Spotify e (con la Live Activity) l'audio silenzioso.
     func enterForeground() {
+        if isInBackground { EventLog.shared.add("Lyrics aperta") }
         isInBackground = false
         // L'audio silenzioso va avviato ORA, ad app aperta: iOS spesso non permette di avviarlo
         // quando l'app è già passata in background, e in quel caso Lyrics verrebbe sospesa
@@ -198,6 +228,7 @@ final class NowPlayingViewModel {
 
     /// iPhone bloccato o app in background: con la Live Activity attiva continuiamo a seguire il testo.
     func enterBackground() {
+        EventLog.shared.add("Lyrics in sottofondo (iPhone bloccato o altra app)")
         isInBackground = true
         guard showLiveActivity, auth.isAuthorized else {
             stop()
@@ -507,10 +538,22 @@ final class NowPlayingViewModel {
     private func pollOnce() async -> TimeInterval {
         do {
             if isInBackground { keepAlive.ensureRunning() }
-            let snapshot = try await api.currentlyPlaying()
+            let received = try await api.currentlyPlaying()
             consecutiveErrors = 0
             bannerMessage = nil
-            if isInBackground { lastBackgroundPoll = Date() }
+            let now = Date()
+            // Se tra un controllo e l'altro passa molto più del previsto, iOS ha sospeso Lyrics.
+            if isInBackground, let last = lastSuccessfulPoll, now.timeIntervalSince(last) > 20 {
+                EventLog.shared.add(String(format: "Lyrics ferma per %.0f s (sospesa da iOS?)", now.timeIntervalSince(last)))
+            }
+            lastSuccessfulPoll = now
+            if isInBackground { lastBackgroundPoll = now }
+            // Risposta lenta (rete debole o app sospesa durante l'attesa): la posizione è poco affidabile.
+            let slow = (received?.roundTrip ?? 0) > Self.slowResponse
+            if slow, let received {
+                EventLog.shared.add(String(format: "Risposta di Spotify lenta (%.1f s)", received.roundTrip))
+            }
+            let snapshot = received.map { Self.reconcile(new: $0, old: self.snapshot, now: now) }
 
             guard let snapshot, let track = snapshot.track else {
                 playback = .nothingPlaying
@@ -533,7 +576,8 @@ final class NowPlayingViewModel {
                 // Canzoni aggiunte o tolte dalla coda: la ricontrolliamo ogni 30 secondi.
                 refreshQueue()
             }
-            return Self.nextPollDelay(for: snapshot, now: Date())
+            // Dopo una risposta lenta ricontrolliamo subito per correggere la posizione.
+            return slow ? 1 : Self.nextPollDelay(for: snapshot, now: Date())
         } catch let error as SpotifyAuthError {
             if error == .sessionExpired || error == .notSignedIn {
                 reset()
@@ -551,10 +595,26 @@ final class NowPlayingViewModel {
         }
     }
 
+    /// Oltre questo tempo di risposta (secondi) la posizione ricevuta da Spotify è considerata poco affidabile.
+    nonisolated static let slowResponse: TimeInterval = 2
+
+    /// Con una risposta lenta, se la canzone e lo stato sono gli stessi e la posizione stimata finora
+    /// è coerente (differenza sotto i 4 s), teniamo la stima precedente: altrimenti il testo resterebbe
+    /// indietro di metà del tempo di attesa. Un salto vero (avanti/indietro nel brano) viene comunque accettato.
+    nonisolated static func reconcile(new: PlaybackSnapshot, old: PlaybackSnapshot?, now: Date) -> PlaybackSnapshot {
+        guard new.roundTrip > slowResponse, let old, new.isPlaying, old.isPlaying,
+              let id = new.track?.id, old.track?.id == id else { return new }
+        let difference = abs(new.estimatedProgress(at: now) - old.estimatedProgress(at: now))
+        return difference < 4 ? old : new
+    }
+
     private func registerFailure(_ error: Error) -> TimeInterval {
         if (error as? URLError)?.code == .cancelled { return 1 }
         consecutiveErrors += 1
         bannerMessage = ErrorMessages.userFacing(error)
+        if consecutiveErrors == 1 {
+            EventLog.shared.add("Spotify non raggiungibile: \(ErrorMessages.userFacing(error))")
+        }
         // Backoff esponenziale: 3, 6, 12, 24, 30 secondi.
         return min(30, 3 * pow(2, Double(min(consecutiveErrors - 1, 4))))
     }

@@ -31,14 +31,16 @@ final class SpotifyAPIClient {
 
     /// `nil` se non sta suonando nulla (HTTP 204).
     func currentlyPlaying() async throws -> PlaybackSnapshot? {
-        let (data, response, receivedAt) = try await get(Self.currentlyPlayingURL, allowRetry: true)
+        let (data, response, receivedAt, roundTrip) = try await get(Self.currentlyPlayingURL, allowRetry: true)
         switch response.statusCode {
         case 204:
             return nil
         case 200:
             guard !data.isEmpty else { return nil }
             let dto = try CurrentlyPlayingDTO.decode(data)
-            return PlaybackSnapshot(dto: dto, receivedAt: receivedAt)
+            var snapshot = PlaybackSnapshot(dto: dto, receivedAt: receivedAt)
+            snapshot.roundTrip = roundTrip
+            return snapshot
         default:
             throw SpotifyAPIError.server(status: response.statusCode)
         }
@@ -46,14 +48,14 @@ final class SpotifyAPIClient {
 
     /// Prossime canzoni nella coda di Spotify (al massimo `limit`).
     func upcomingTracks(limit: Int) async throws -> [Track] {
-        let (data, response, _) = try await get(Self.queueURL, allowRetry: true)
+        let (data, response, _, _) = try await get(Self.queueURL, allowRetry: true)
         guard response.statusCode == 200, !data.isEmpty else { return [] }
         return Array(try QueueDTO.decode(data).upcomingTracks.prefix(limit))
     }
 
     private static let queueURL = URL(string: "https://api.spotify.com/v1/me/player/queue")!
 
-    private func get(_ url: URL, allowRetry: Bool) async throws -> (Data, HTTPURLResponse, Date) {
+    private func get(_ url: URL, allowRetry: Bool) async throws -> (Data, HTTPURLResponse, Date, TimeInterval) {
         let token = try await auth.validAccessToken()
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -77,7 +79,7 @@ final class SpotifyAPIClient {
         default:
             // La posizione restituita si riferisce circa a metà del tragitto di rete.
             let midpoint = sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2)
-            return (data, http, midpoint)
+            return (data, http, midpoint, receivedAt.timeIntervalSince(sentAt))
         }
     }
 }

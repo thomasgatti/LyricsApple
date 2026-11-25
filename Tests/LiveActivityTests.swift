@@ -72,6 +72,33 @@ final class LiveActivityStateTests: XCTestCase {
         XCTAssertEqual(model.syncOffset, 5, accuracy: 0.001)
     }
 
+    func testSlowResponseKeepsConsistentEstimate() {
+        let now = Date()
+        let old = PlaybackSnapshot(track: track, isPlaying: true, progress: 60, referenceDate: now.addingTimeInterval(-10))
+        // Risposta lenta che porterebbe il testo 3 s indietro: teniamo la stima precedente.
+        var lagging = PlaybackSnapshot(track: track, isPlaying: true, progress: 67, referenceDate: now)
+        lagging.roundTrip = 6
+        XCTAssertEqual(NowPlayingViewModel.reconcile(new: lagging, old: old, now: now), old)
+        // Salto vero nel brano: accettato anche se la risposta è lenta.
+        var seek = PlaybackSnapshot(track: track, isPlaying: true, progress: 150, referenceDate: now)
+        seek.roundTrip = 6
+        XCTAssertEqual(NowPlayingViewModel.reconcile(new: seek, old: old, now: now), seek)
+        // Risposta veloce: sempre accettata.
+        let fast = PlaybackSnapshot(track: track, isPlaying: true, progress: 67, referenceDate: now)
+        XCTAssertEqual(NowPlayingViewModel.reconcile(new: fast, old: old, now: now), fast)
+    }
+
+    @MainActor
+    func testEventLogKeepsNewestFirstAndLimit() {
+        let log = EventLog.shared
+        let saved = log.entries
+        defer { log.clear(); saved.reversed().forEach { log.add($0) } }
+        log.clear()
+        for i in 0..<(EventLog.limit + 5) { log.add("evento \(i)") }
+        XCTAssertEqual(log.entries.count, EventLog.limit)
+        XCTAssertTrue(log.entries[0].hasSuffix("evento \(EventLog.limit + 4)"))
+    }
+
     func testBeforeFirstLineShowsMusicNote() throws {
         let state = try XCTUnwrap(NowPlayingViewModel.liveActivityState(snapshot: snapshot(), lyricsState: .loaded(lyrics), position: 2).state)
         XCTAssertEqual(state.currentLine, "♪")

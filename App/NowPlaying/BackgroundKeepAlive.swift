@@ -30,17 +30,47 @@ final class BackgroundKeepAlive {
         ]
         for name in names {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                let isInterruptionBegin = notification.name == AVAudioSession.interruptionNotification
+                let isInterruption = notification.name == AVAudioSession.interruptionNotification
+                let isInterruptionBegin = isInterruption
                     && (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
                         == AVAudioSession.InterruptionType.began.rawValue
                 let rebuild = notification.name == AVAudioSession.mediaServicesWereResetNotification
+                let routeReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 MainActor.assumeIsolated {
-                    guard let self, self.wantsToRun, !isInterruptionBegin else { return }
+                    guard let self, self.wantsToRun else { return }
+                    if isInterruptionBegin {
+                        EventLog.shared.add("Audio di sottofondo interrotto (Siri, chiamata, navigatore…)")
+                    } else if isInterruption {
+                        EventLog.shared.add("Fine interruzione audio: riparto")
+                    } else if rebuild {
+                        EventLog.shared.add("Servizi audio di iOS riavviati")
+                        self.player = nil
+                    } else if let routeReason, routeReason == .newDeviceAvailable || routeReason == .oldDeviceUnavailable {
+                        EventLog.shared.add(routeReason == .newDeviceAvailable ? "Uscita audio collegata" : "Uscita audio scollegata")
+                    }
                     // Fine telefonata/Siri, CarPlay collegato o scollegato, servizi audio riavviati: ripartiamo.
-                    if rebuild { self.player = nil }
+                    // Anche all'INIZIO di un'interruzione riproviamo a breve: spesso iOS non manda la "fine"
+                    // e senza audio Lyrics verrebbe sospesa dopo pochi secondi.
                     self.ensureRunning()
+                    self.scheduleRetries()
                 }
             })
+        }
+    }
+
+    private var retryTask: Task<Void, Never>?
+
+    /// Tentativi ravvicinati di ripartenza (0,5 – 1 – 2 – 4 – 8 secondi), finché l'app è ancora sveglia.
+    private func scheduleRetries() {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            for delay in [0.5, 1, 2, 4, 8] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                if self.isRunning { continue }
+                self.ensureRunning()
+            }
         }
     }
 
@@ -64,14 +94,31 @@ final class BackgroundKeepAlive {
             } else {
                 restartCount += 1
             }
-            player?.play()
+            if player?.play() == true {
+                if lastFailure != nil {
+                    EventLog.shared.add("Audio di sottofondo ripartito")
+                    lastFailure = nil
+                }
+            } else {
+                noteFailure("play non riuscito")
+            }
         } catch {
             player = nil
+            noteFailure(error.localizedDescription)
         }
+    }
+
+    private var lastFailure: String?
+
+    private func noteFailure(_ reason: String) {
+        // Una sola riga per serie di errori uguali, per non riempire il registro.
+        if lastFailure != reason { EventLog.shared.add("Audio di sottofondo NON ripartito: \(reason)") }
+        lastFailure = reason
     }
 
     func stop() {
         wantsToRun = false
+        retryTask?.cancel()
         player?.stop()
         player = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
