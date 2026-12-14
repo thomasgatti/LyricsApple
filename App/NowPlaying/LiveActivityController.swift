@@ -8,8 +8,6 @@ import Foundation
 ///   Live Activity risulta "non aggiornata" e invita ad aprire l'app.
 /// - Ne tiene viva UNA sola: adotta quella già esistente invece di crearne un'altra, e chiude le copie.
 ///   (Una copia "orfana" resterebbe sulla schermata di blocco ferma sul vecchio brano.)
-/// - Quando l'app torna in primo piano la ricrea da zero (`restart`), così una Live Activity che iOS
-///   non aggiorna più viene sostituita.
 @MainActor
 final class LiveActivityController {
     typealias State = LyricsActivityAttributes.ContentState
@@ -23,7 +21,9 @@ final class LiveActivityController {
     private var activity: Activity<LyricsActivityAttributes>?
     private var lastState: State?
     private var lastSent: Date?
-    private var needsRestart = false
+    /// Dopo un avvio rifiutato da iOS riproviamo solo ogni tanto (da sottofondo è quasi sempre vietato).
+    private var retryStartAfter = Date.distantPast
+    static let startRetryInterval: TimeInterval = 30
 
     /// Diagnostica (Impostazioni).
     private(set) var lastUpdate: Date?
@@ -48,9 +48,9 @@ final class LiveActivityController {
         endAll(except: nil)
     }
 
-    /// Da chiamare quando l'app torna in primo piano: al prossimo `show` la Live Activity viene ricreata.
-    func restart() {
-        needsRestart = true
+    /// Ora iOS permette di creare la Live Activity (app aperta o comando "Avvia testo"): riprova subito.
+    func allowStartNow() {
+        retryStartAfter = .distantPast
     }
 
     /// Diagnostica: aggiornamenti mandati con l'iPhone bloccato / app in background.
@@ -61,14 +61,9 @@ final class LiveActivityController {
     /// a iPhone bloccato: così la riga scartata arriva appena possibile, non alla riga successiva.
     @discardableResult
     func show(_ state: State, now: Date = Date(), inBackground: Bool = false) -> TimeInterval? {
-        if needsRestart {
-            needsRestart = false
-            endAll(except: nil)
-            activity = nil
-            lastState = nil
-        }
-
         if let activity, !Self.isUpdatable(activity) {
+            // Dopo 8 ore iOS la chiude comunque; può anche averla tolta l'utente.
+            EventLog.shared.add("Live Activity chiusa da iOS o tolta a mano")
             self.activity = nil
             lastState = nil
         }
@@ -78,7 +73,8 @@ final class LiveActivityController {
         }
         endAll(except: activity?.id)
 
-        if let lastState, state.isEquivalent(to: lastState), activity != nil,
+        // In sottofondo non sprechiamo aggiornamenti per piccoli ritocchi agli orari.
+        if let lastState, state.isEquivalent(to: lastState, tolerance: inBackground ? 1.5 : 0.75), activity != nil,
            let lastSent, now.timeIntervalSince(lastSent) < Self.heartbeat {
             return nil
         }
@@ -89,6 +85,7 @@ final class LiveActivityController {
            now.timeIntervalSince(lastSent) < backgroundMinInterval {
             return backgroundMinInterval - now.timeIntervalSince(lastSent)
         }
+        if activity == nil, now < retryStartAfter { return nil }
         lastState = state
         lastSent = now
         if inBackground {
@@ -120,6 +117,8 @@ final class LiveActivityController {
             activity = nil
             lastState = nil
             lastSent = nil
+            retryStartAfter = now.addingTimeInterval(Self.startRetryInterval)
+            if lastError == nil { EventLog.shared.add("Live Activity non avviata: \(error.localizedDescription)") }
             lastError = error.localizedDescription
         }
         return nil

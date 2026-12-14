@@ -7,9 +7,8 @@ struct LyricsAppleApp: App {
     @State private var network = NetworkMonitor()
 
     init() {
-        let auth = SpotifyAuthService()
-        _auth = State(initialValue: auth)
-        _nowPlaying = State(initialValue: NowPlayingViewModel(auth: auth))
+        _auth = State(initialValue: AppModel.shared.auth)
+        _nowPlaying = State(initialValue: AppModel.shared.nowPlaying)
     }
 
     var body: some Scene {

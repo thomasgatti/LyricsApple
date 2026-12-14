@@ -1,14 +1,18 @@
 import Foundation
 
 enum SpotifyAPIError: LocalizedError {
-    case rateLimited(retryAfter: TimeInterval)
+    /// `quota`: superato il tetto complessivo di richieste dell'account (può durare ore),
+    /// non solo troppe richieste ravvicinate.
+    case rateLimited(retryAfter: TimeInterval, quota: Bool)
     case forbidden
     case server(status: Int)
 
     var errorDescription: String? {
         switch self {
-        case .rateLimited:
-            return "Spotify chiede di rallentare: riprovo tra poco."
+        case .rateLimited(let retryAfter, let quota):
+            guard quota || retryAfter > 60 else { return "Spotify chiede di rallentare: riprovo tra poco." }
+            let time = Date().addingTimeInterval(retryAfter).formatted(date: .omitted, time: .shortened)
+            return "Raggiunto il limite di richieste a Spotify: riprendo alle \(time)."
         case .forbidden:
             return "Spotify ha negato l'accesso. Se l'app è in Development Mode, aggiungi la tua email in User Management nella dashboard Spotify."
         case .server(let status):
@@ -55,6 +59,15 @@ final class SpotifyAPIClient {
 
     private static let queueURL = URL(string: "https://api.spotify.com/v1/me/player/queue")!
 
+    /// Dal luglio 2026 Spotify indica nel corpo della risposta se è finita la quota dell'account.
+    nonisolated static func isQuotaExceeded(_ data: Data) -> Bool {
+        struct Body: Decodable {
+            struct Detail: Decodable { let reason: String? }
+            let error: Detail
+        }
+        return (try? JSONDecoder().decode(Body.self, from: data))?.error.reason == "QUOTA_EXCEEDED"
+    }
+
     private func get(_ url: URL, allowRetry: Bool) async throws -> (Data, HTTPURLResponse, Date, TimeInterval) {
         let token = try await auth.validAccessToken()
         var request = URLRequest(url: url)
@@ -75,7 +88,7 @@ final class SpotifyAPIClient {
             throw SpotifyAPIError.forbidden
         case 429:
             let retry = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 5
-            throw SpotifyAPIError.rateLimited(retryAfter: retry)
+            throw SpotifyAPIError.rateLimited(retryAfter: retry, quota: Self.isQuotaExceeded(data))
         default:
             // La posizione restituita si riferisce circa a metà del tragitto di rete.
             let midpoint = sentAt.addingTimeInterval(receivedAt.timeIntervalSince(sentAt) / 2)

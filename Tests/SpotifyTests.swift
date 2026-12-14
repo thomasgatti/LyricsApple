@@ -94,6 +94,9 @@ final class PlaybackDecodingTests: XCTestCase {
         let reference = Date()
         let snapshot = PlaybackSnapshot(dto: try CurrentlyPlayingDTO.decode(Data(json.utf8)), receivedAt: reference)
         XCTAssertEqual(NowPlayingViewModel.nextPollDelay(for: snapshot, now: reference), 4)
+        XCTAssertEqual(NowPlayingViewModel.nextPollDelay(for: snapshot, now: reference, inBackground: true), 5)
+        XCTAssertTrue(SpotifyAPIClient.isQuotaExceeded(Data(#"{"error":{"status":429,"message":"Too many requests","reason":"QUOTA_EXCEEDED"}}"#.utf8)))
+        XCTAssertFalse(SpotifyAPIClient.isQuotaExceeded(Data(#"{"error":{"status":429,"message":"Too many requests"}}"#.utf8)))
         XCTAssertEqual(NowPlayingViewModel.nextPollDelay(for: snapshot, now: reference.addingTimeInterval(149)), 1.8, accuracy: 0.01)
     }
 }

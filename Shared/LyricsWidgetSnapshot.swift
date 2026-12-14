@@ -23,13 +23,16 @@ enum AppGroup {
     }
 
     /// Il profilo è un plist XML dentro una busta firmata: estraiamo solo la parte XML.
-    static func parseGroups(fromProfile data: Data) -> [String] {
+    static func plist(fromProfile data: Data) -> [String: Any]? {
         guard let start = data.range(of: Data("<?xml".utf8)),
               let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex)
-        else { return [] }
+        else { return nil }
         let xml = data.subdata(in: start.lowerBound..<end.upperBound)
-        guard let plist = try? PropertyListSerialization.propertyList(from: xml, format: nil) as? [String: Any],
-              let entitlements = plist["Entitlements"] as? [String: Any],
+        return (try? PropertyListSerialization.propertyList(from: xml, format: nil)) as? [String: Any]
+    }
+
+    static func parseGroups(fromProfile data: Data) -> [String] {
+        guard let entitlements = plist(fromProfile: data)?["Entitlements"] as? [String: Any],
               let groups = entitlements["com.apple.security.application-groups"] as? [String]
         else { return [] }
         return groups.filter { !$0.contains("*") }

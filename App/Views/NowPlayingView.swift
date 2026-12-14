@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Schermata principale: copertina, titolo, artista e testo.
 struct NowPlayingView: View {
@@ -38,7 +39,13 @@ struct NowPlayingView: View {
             SafetyNoticeView { safetyNoticeAccepted = true }
                 .interactiveDismissDisabled()
         }
-        .onAppear { model.enterForeground() }
+        .onAppear {
+            // Se è stato il comando "Avvia testo" a far partire Lyrics, la finestra non è davvero aperta.
+            if UIApplication.shared.applicationState != .background { model.enterForeground() }
+        }
+        .task(id: safetyNoticeAccepted) {
+            if safetyNoticeAccepted { await InstallExpiry.scheduleReminder() }
+        }
         .onDisappear { model.stop() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

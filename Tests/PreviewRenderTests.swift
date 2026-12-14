@@ -91,6 +91,13 @@ final class PreviewRenderTests: XCTestCase {
                 }
             }
 
+            section("A iPhone bloccato · due righe veloci insieme") {
+                HStack(spacing: 16) {
+                    activityTile(SmallLyricsView(state: activityState(current: "Prima riga breve e veloce\nseconda riga subito dopo")), size: CGSize(width: 250, height: 80))
+                    activityTile(LockScreenLyricsView(state: activityState(current: "Prima riga breve e veloce\nseconda riga subito dopo")), size: CGSize(width: 330, height: 160))
+                }
+            }
+
             section("Schermata di blocco · Live Activity  (sotto: quando Lyrics è stata sospesa)") {
                 VStack(spacing: 10) {
                     activityTile(LockScreenLyricsView(state: activityState(current: long)), size: CGSize(width: 370, height: 160))

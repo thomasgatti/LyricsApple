@@ -87,7 +87,8 @@ final class NowPlayingViewModel {
     @ObservationIgnored private let widgetPublisher = WidgetPublisher()
     @ObservationIgnored private let keepAlive = BackgroundKeepAlive()
     @ObservationIgnored private var isInBackground = false
-    @ObservationIgnored private var nothingPlayingSince: Date?
+    /// Da quando la musica è ferma (in pausa o assente).
+    @ObservationIgnored private var idleSince: Date?
     @ObservationIgnored private var lineTask: Task<Void, Never>?
     @ObservationIgnored private let auth: SpotifyAuthService
     @ObservationIgnored private let api: SpotifyAPIClient
@@ -99,7 +100,12 @@ final class NowPlayingViewModel {
     @ObservationIgnored private var upcoming: [UpcomingSong] = []
     @ObservationIgnored private var queueTask: Task<Void, Never>?
     @ObservationIgnored private var lastQueueRefresh = Date.distantPast
-    static let queueRefreshInterval: TimeInterval = 30
+    static let queueRefreshInterval: TimeInterval = 60
+    /// Dopo questo tempo senza musica (niente in riproduzione o in pausa), in sottofondo ci fermiamo.
+    static let idleLimit: TimeInterval = 600
+    /// Spotify ci ha chiesto di aspettare fino a questo momento: prima non mandiamo altre richieste.
+    @ObservationIgnored private var blockedUntil = Date.distantPast
+    @ObservationIgnored private var queueBlockedUntil = Date.distantPast
     @ObservationIgnored private var consecutiveErrors = 0
     @ObservationIgnored private var lastSuccessfulPoll: Date?
 
@@ -188,6 +194,8 @@ final class NowPlayingViewModel {
     func enterForeground() {
         if isInBackground { EventLog.shared.add("Lyrics aperta") }
         isInBackground = false
+        liveActivity.allowStartNow()
+        idleSince = nil
         // L'audio silenzioso va avviato ORA, ad app aperta: iOS spesso non permette di avviarlo
         // quando l'app è già passata in background, e in quel caso Lyrics verrebbe sospesa
         // (Live Activity ferma su una riga). È un audio "mixWithOthers": non disturba Spotify.
@@ -202,6 +210,27 @@ final class NowPlayingViewModel {
         start()
         if currentTrackID != nil { refreshQueue() } // la coda può essere cambiata mentre eravamo chiusi
         applyIdleTimer()
+    }
+
+    /// Comando "Avvia testo" (Comandi Rapidi, per esempio quando si collega CarPlay): Lyrics parte
+    /// in sottofondo. iOS permette di creare la Live Activity solo mentre il comando è in esecuzione,
+    /// quindi la mostriamo subito, anche se la musica non è ancora partita.
+    func startFromShortcut() async throws {
+        guard auth.isAuthorized else { throw StartLyricsError.notSignedIn }
+        guard liveActivity.isAllowedBySystem else { throw StartLyricsError.activitiesDisabled }
+        EventLog.shared.add("Avviata da Comandi Rapidi")
+        if UIApplication.shared.applicationState != .active { isInBackground = true }
+        if !showLiveActivity { showLiveActivity = true }
+        keepAlive.start()
+        guard keepAlive.isRunning else { throw StartLyricsError.audioFailed }
+        idleSince = nil
+        liveActivity.allowStartNow()
+        start()
+        _ = refreshLiveActivity(now: Date())
+        // Diamo il tempo alla prima risposta di Spotify (al massimo 6 secondi).
+        for _ in 0..<30 where playback == .loading {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
     }
 
     // MARK: - Diagnostica (Impostazioni)
@@ -301,21 +330,45 @@ final class NowPlayingViewModel {
 
     private func refreshLiveActivity(now: Date) -> TimeInterval {
         guard showLiveActivity else { return 1 }
-        guard let snapshot, snapshot.track != nil else {
-            liveActivity.end()
+        guard let snapshot, let track = snapshot.track else {
+            // Non la chiudiamo: da sottofondo iOS non ci lascerebbe riaprirla quando riparte la musica.
+            // Se la musica non riparte, ci pensa il limite di 10 minuti (vedi pollOnce).
+            if playback == .nothingPlaying || isInBackground {
+                liveActivity.show(Self.waitingState(blockedUntil: blockedUntil, now: now), inBackground: isInBackground)
+            }
+            return 1
+        }
+        // Limite di richieste raggiunto e canzone finita: meglio dirlo che restare fermi sull'ultima riga.
+        if blockedUntil > now, snapshot.isPlaying, snapshot.estimatedProgress(at: now) >= track.duration {
+            liveActivity.show(Self.waitingState(blockedUntil: blockedUntil, now: now), inBackground: isInBackground)
             return 1
         }
         let result = Self.liveActivityState(
             snapshot: snapshot,
             lyricsState: lyricsState,
             position: playbackPosition(at: now) + liveActivityLead,
-            now: now
+            now: now,
+            minHold: isInBackground ? lockedUpdateInterval : 0
         )
         if let state = result.state,
            let retry = liveActivity.show(state, inBackground: isInBackground) {
             return min(result.nextChange, retry + 0.05)
         }
         return result.nextChange
+    }
+
+    /// Cosa mostrare quando non c'è una canzone da seguire.
+    nonisolated static func waitingState(blockedUntil: Date, now: Date) -> LyricsActivityAttributes.ContentState {
+        let blocked = blockedUntil > now
+        let time = blockedUntil.formatted(date: .omitted, time: .shortened)
+        return .init(
+            title: "Lyrics",
+            artist: "Spotify",
+            currentLine: blocked ? "Limite di Spotify: riprendo alle \(time)" : "In attesa della musica…",
+            nextLine: "",
+            isPlaying: false,
+            hasLyrics: false
+        )
     }
 
     private func publishWidget(now: Date) {
@@ -335,13 +388,23 @@ final class NowPlayingViewModel {
     /// Legge la coda di Spotify e scarica in anticipo i testi delle prossime canzoni.
     private func refreshQueue() {
         queueTask?.cancel()
+        guard Date() >= max(blockedUntil, queueBlockedUntil) else { return }
         lastQueueRefresh = Date()
         let api = api
         let service = lyricsService
         let trackID = currentTrackID
         queueTask = Task { [weak self] in
-            guard let tracks = try? await api.upcomingTracks(limit: 3), !Task.isCancelled else { return }
-            guard let self, self.currentTrackID == trackID else { return }
+            let tracks: [Track]
+            do {
+                tracks = try await api.upcomingTracks(limit: 3)
+            } catch SpotifyAPIError.rateLimited(let retryAfter, let quota) {
+                self?.queueBlockedUntil = Date().addingTimeInterval(max(retryAfter, 60))
+                EventLog.shared.add(Self.limitMessage("la coda", retryAfter: retryAfter, quota: quota))
+                return
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.currentTrackID == trackID else { return }
             let known = Dictionary(self.upcoming.map { ($0.track.id, $0.lyrics) }, uniquingKeysWith: { first, _ in first })
             self.upcoming = tracks.map { UpcomingSong(track: $0, lyrics: known[$0.id] ?? nil) }
             for (index, song) in self.upcoming.enumerated() where song.lyrics == nil {
@@ -453,7 +516,8 @@ final class NowPlayingViewModel {
         snapshot: PlaybackSnapshot,
         lyricsState: LyricsState,
         position: TimeInterval,
-        now: Date = Date()
+        now: Date = Date(),
+        minHold: TimeInterval = 0
     ) -> (state: LyricsActivityAttributes.ContentState?, nextChange: TimeInterval) {
         guard let track = snapshot.track else { return (nil, 1) }
 
@@ -476,10 +540,13 @@ final class NowPlayingViewModel {
         case .loaded(let lyrics) where lyrics.isSynced:
             hasLyrics = true
             let lines = lyrics.lines
-            let index = lyrics.lineIndex(at: position)
-            let following = (index ?? -1) + 1
+            // A iPhone bloccato le righe troppo ravvicinate vengono mostrate a coppie: un solo aggiornamento
+            // invece di due, così nessuna riga viene saltata per il limite di iOS.
+            let group = lyrics.lineIndex(at: position).map { Self.lineGroup(containing: $0, in: lines, minHold: minHold) }
+            let index = group?.lowerBound
+            let following = (group?.upperBound ?? -1) + 1
             lineIndex = index ?? -1
-            current = index.map { lines[$0].text } ?? "♪"
+            current = group.map { lines[$0].map(\.text).joined(separator: "\n") } ?? "♪"
             if let index, index > 0 { previous = lines[index - 1].text }
             if lines.indices.contains(following + 1) { afterNext = lines[following + 1].text }
             if lines.indices.contains(following) {
@@ -527,6 +594,31 @@ final class NowPlayingViewModel {
         return (state, nextChange)
     }
 
+    /// Riga da mostrare insieme a quella successiva, se questa arriva prima di `minHold` secondi e sono
+    /// entrambe corte. Le coppie si formano sempre partendo dall'inizio della canzone, quindi la stessa
+    /// riga finisce sempre nella stessa coppia (anche dopo un salto avanti o indietro).
+    nonisolated static func lineGroup(
+        containing index: Int, in lines: [LyricLine], minHold: TimeInterval, maxLength: Int = 34
+    ) -> ClosedRange<Int> {
+        guard minHold > 0 else { return index...index }
+        func fits(_ line: LyricLine) -> Bool { !line.text.isEmpty && line.text.count <= maxLength }
+        var first = 0
+        while first <= index {
+            var last = first
+            if lines.indices.contains(first + 1), fits(lines[first]), fits(lines[first + 1]),
+               let a = lines[first].time, let b = lines[first + 1].time, b - a < minHold {
+                last = first + 1
+            }
+            if index <= last { return first...last }
+            first = last + 1
+        }
+        return index...index
+    }
+
+    nonisolated static func limitMessage(_ what: String, retryAfter: TimeInterval, quota: Bool) -> String {
+        "Spotify limita le richieste per \(what) (\(quota ? "quota finita" : "troppo ravvicinate")): attesa di \(Int(retryAfter.rounded(.up))) s"
+    }
+
     private func pollLoop() async {
         while !Task.isCancelled {
             let delay = await pollOnce()
@@ -536,6 +628,8 @@ final class NowPlayingViewModel {
 
     /// Esegue una lettura e restituisce dopo quanti secondi ripetere.
     private func pollOnce() async -> TimeInterval {
+        let wait = blockedUntil.timeIntervalSinceNow
+        if wait > 0 { return wait }
         do {
             if isInBackground { keepAlive.ensureRunning() }
             let received = try await api.currentlyPlaying()
@@ -557,16 +651,8 @@ final class NowPlayingViewModel {
 
             guard let snapshot, let track = snapshot.track else {
                 playback = .nothingPlaying
-                // In background, dopo 10 minuti senza musica smettiamo per non consumare batteria.
-                let since = nothingPlayingSince ?? Date()
-                nothingPlayingSince = since
-                if isInBackground, Date().timeIntervalSince(since) > 600 {
-                    stop()
-                    liveActivity.end()
-                }
-                return 5
+                return idleDelay(now: now)
             }
-            nothingPlayingSince = nil
             playback = .playing(snapshot)
             if track.id != currentTrackID {
                 currentTrackID = track.id
@@ -576,8 +662,10 @@ final class NowPlayingViewModel {
                 // Canzoni aggiunte o tolte dalla coda: la ricontrolliamo ogni 30 secondi.
                 refreshQueue()
             }
+            guard snapshot.isPlaying else { return idleDelay(now: now) }
+            idleSince = nil
             // Dopo una risposta lenta ricontrolliamo subito per correggere la posizione.
-            return slow ? 1 : Self.nextPollDelay(for: snapshot, now: Date())
+            return slow ? 1 : Self.nextPollDelay(for: snapshot, now: Date(), inBackground: isInBackground)
         } catch let error as SpotifyAuthError {
             if error == .sessionExpired || error == .notSignedIn {
                 reset()
@@ -585,14 +673,31 @@ final class NowPlayingViewModel {
                 return 60
             }
             return registerFailure(error)
-        } catch SpotifyAPIError.rateLimited(let retryAfter) {
-            bannerMessage = SpotifyAPIError.rateLimited(retryAfter: retryAfter).errorDescription
-            return max(retryAfter, 5)
+        } catch SpotifyAPIError.rateLimited(let retryAfter, let quota) {
+            let pause = max(retryAfter, 5)
+            blockedUntil = Date().addingTimeInterval(pause)
+            bannerMessage = SpotifyAPIError.rateLimited(retryAfter: pause, quota: quota).errorDescription
+            EventLog.shared.add(Self.limitMessage("la canzone", retryAfter: pause, quota: quota))
+            return pause
         } catch is CancellationError {
             return 1
         } catch {
             return registerFailure(error)
         }
+    }
+
+    /// Musica ferma (assente o in pausa): controlliamo più di rado e, in sottofondo, dopo 10 minuti
+    /// ci fermiamo del tutto per non consumare batteria e richieste a Spotify.
+    private func idleDelay(now: Date) -> TimeInterval {
+        let since = idleSince ?? now
+        idleSince = since
+        let idle = now.timeIntervalSince(since)
+        if isInBackground, idle > Self.idleLimit {
+            EventLog.shared.add("Nessuna musica da 10 minuti: Lyrics si ferma")
+            stop()
+            liveActivity.end()
+        }
+        return idle < 60 ? 5 : 10
     }
 
     /// Oltre questo tempo di risposta (secondi) la posizione ricevuta da Spotify è considerata poco affidabile.
@@ -620,10 +725,11 @@ final class NowPlayingViewModel {
     }
 
     /// Più frequente vicino alla fine del brano, così il testo cambia subito col pezzo successivo.
-    nonisolated static func nextPollDelay(for snapshot: PlaybackSnapshot, now: Date) -> TimeInterval {
+    /// In sottofondo un controllo ogni 5 secondi invece di 4: meno richieste a Spotify.
+    nonisolated static func nextPollDelay(for snapshot: PlaybackSnapshot, now: Date, inBackground: Bool = false) -> TimeInterval {
         guard snapshot.isPlaying, let track = snapshot.track else { return 5 }
         let remaining = track.duration - snapshot.estimatedProgress(at: now)
-        return min(4, max(1, remaining + 0.8))
+        return min(inBackground ? 5 : 4, max(1, remaining + 0.8))
     }
 
     // MARK: - Testi
