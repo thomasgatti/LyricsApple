@@ -99,26 +99,6 @@ final class LiveActivityStateTests: XCTestCase {
         XCTAssertTrue(log.entries[0].hasSuffix("evento \(EventLog.limit + 4)"))
     }
 
-    func testMakingSongOffsetFixedDoesNotCountItTwice() {
-        let result = NowPlayingViewModel.fixedOffset(adding: -2, to: 0, songOffsets: ["a": -2, "b": -2, "c": 1.5])
-        XCTAssertEqual(result.fixed, -2)
-        XCTAssertEqual(result.songOffsets, ["c": 1.5], "Chi aveva già −2 ora usa il valore fisso")
-        XCTAssertEqual(NowPlayingViewModel.fixedOffset(adding: -2, to: -4, songOffsets: [:]).fixed, -5, "Limite di 5 secondi")
-    }
-
-    @MainActor
-    func testFixedOffsetAndScopeAreRemembered() {
-        let model = NowPlayingViewModel(auth: SpotifyAuthService())
-        let saved = (model.syncOffset, model.nudgeAllSongs)
-        defer { (model.syncOffset, model.nudgeAllSongs) = saved }
-        model.nudgeAllSongs = true
-        model.syncOffset = 0
-        for _ in 0..<4 { model.nudgeSyncOffset(by: -0.5) }
-        let reopened = NowPlayingViewModel(auth: SpotifyAuthService())
-        XCTAssertEqual(reopened.syncOffset, -2)
-        XCTAssertTrue(reopened.nudgeAllSongs)
-    }
-
     // MARK: Righe a coppie a iPhone bloccato
 
     private let fastLines = [

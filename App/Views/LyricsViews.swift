@@ -53,20 +53,7 @@ struct LyricsContainer: View {
 struct SyncNudgeBar: View {
     @Environment(NowPlayingViewModel.self) private var model
 
-    /// Senza una canzone in corso si può correggere solo il valore fisso.
-    private var allSongs: Bool { model.nudgeAllSongs || model.currentTrack == nil }
-
-    /// Cosa stanno cambiando i tasti; se è attiva anche l'altra correzione la mostriamo, perché si sommano.
-    private var caption: String {
-        if allSongs {
-            return model.songOffset == 0 ? "tutte le canzoni" : String(format: "tutte · qui anche %+.2f", model.songOffset)
-        }
-        return model.syncOffset == 0 ? "questa canzone" : String(format: "questa · fisso %+.2f", model.syncOffset)
-    }
-
     var body: some View {
-        @Bindable var bindableModel = model
-
         HStack(spacing: 10) {
             Button { model.nudgeSyncOffset(by: -0.5) } label: {
                 Label("Ritarda", systemImage: "minus")
@@ -75,39 +62,21 @@ struct SyncNudgeBar: View {
             }
             .accessibilityLabel("Testo più tardi di mezzo secondo")
 
-            Menu {
-                if model.currentTrack != nil {
-                    Picker("I tasti − e + valgono per", selection: $bindableModel.nudgeAllSongs) {
-                        Label("Solo questa canzone", systemImage: "music.note").tag(false)
-                        Label("Tutte le canzoni (fisso)", systemImage: "pin").tag(true)
-                    }
-                }
-                if model.songOffset != 0 {
-                    Button(
-                        String(format: "Rendi fisso %+.2f s per tutte", model.songOffset),
-                        systemImage: "pin.fill"
-                    ) { model.makeSongOffsetFixed() }
-                    Button("Azzera questa canzone", systemImage: "arrow.counterclockwise") { model.resetSongOffset() }
-                }
-                if model.syncOffset != 0 {
-                    Button("Azzera il valore fisso", systemImage: "pin.slash") { model.syncOffset = 0 }
-                }
+            Button {
+                if model.currentTrack != nil { model.resetSongOffset() } else { model.syncOffset = 0 }
             } label: {
                 VStack(spacing: 0) {
-                    HStack(spacing: 3) {
-                        if allSongs { Image(systemName: "pin.fill").font(.system(size: 8)) }
-                        Text(String(format: "%+.2f s", allSongs ? model.syncOffset : model.songOffset))
-                            .font(.caption.monospacedDigit())
+                    Text(String(format: "%+.2f s", model.currentTrack != nil ? model.songOffset : model.syncOffset))
+                        .font(.caption.monospacedDigit())
+                    if model.currentTrack != nil {
+                        Text("questa canzone")
+                            .font(.system(size: 9))
+                            .opacity(0.6)
                     }
-                    Text(caption)
-                        .font(.system(size: 9))
-                        .opacity(0.6)
-                        .lineLimit(1)
                 }
-                .frame(minWidth: 88)
+                .frame(minWidth: 72)
             }
-            .accessibilityLabel(String(format: "Correzione del testo %+.2f secondi, \(caption)", allSongs ? model.syncOffset : model.songOffset))
-            .accessibilityHint("Scegli se vale per tutte le canzoni, oppure azzera")
+            .accessibilityLabel("Correzione del testo per questa canzone, tocca per azzerare")
 
             Button { model.nudgeSyncOffset(by: 0.5) } label: {
                 Label("Anticipa", systemImage: "plus")
