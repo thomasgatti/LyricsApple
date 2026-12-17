@@ -23,6 +23,7 @@ final class NowPlayingViewModel {
 
     private enum Keys {
         static let syncOffset = "syncOffset"
+        static let nudgeAllSongs = "nudgeAllSongs"
         static let keepScreenOn = "keepScreenOn"
         static let showLiveActivity = "showLiveActivity"
         static let liveActivityLead = "liveActivityLead"
@@ -38,9 +39,18 @@ final class NowPlayingViewModel {
     /// Avviso non bloccante (offline, limiti di richieste, ...).
     private(set) var bannerMessage: String?
 
-    /// Secondi di anticipo del testo (positivo = il testo scorre prima).
+    /// Correzione fissa, valida per tutte le canzoni (positivo = il testo scorre prima).
+    /// Serve quando è l'audio ad arrivare tardi: CarPlay senza fili, casse Bluetooth...
     var syncOffset: TimeInterval {
-        didSet { UserDefaults.standard.set(syncOffset, forKey: Keys.syncOffset) }
+        didSet {
+            UserDefaults.standard.set(syncOffset, forKey: Keys.syncOffset)
+            widgetPublisher.invalidate()
+        }
+    }
+
+    /// I tasti − e + del player cambiano la correzione fissa (`true`) o solo quella della canzone in corso.
+    var nudgeAllSongs: Bool {
+        didSet { UserDefaults.standard.set(nudgeAllSongs, forKey: Keys.nudgeAllSongs) }
     }
 
     var keepScreenOn: Bool {
@@ -115,6 +125,7 @@ final class NowPlayingViewModel {
         self.lyricsService = LyricsService(provider: lyricsProvider, cache: LyricsCache())
         let defaults = UserDefaults.standard
         self.syncOffset = defaults.double(forKey: Keys.syncOffset)
+        self.nudgeAllSongs = defaults.bool(forKey: Keys.nudgeAllSongs)
         self.keepScreenOn = defaults.object(forKey: Keys.keepScreenOn) as? Bool ?? true
         self.showLiveActivity = defaults.object(forKey: Keys.showLiveActivity) as? Bool ?? true
         self.liveActivityLead = defaults.object(forKey: Keys.liveActivityLead) as? Double ?? Self.defaultLiveActivityLead
@@ -125,17 +136,17 @@ final class NowPlayingViewModel {
     }
 
     /// Tasti rapidi nella schermata del testo: sposta l'anticipo di `delta` secondi (limitato a ±5 s).
-    /// Con una canzone in riproduzione la correzione vale solo per quella canzone e viene ricordata
-    /// (lo stesso testo su LRCLIB può essere sfasato di qualche secondo rispetto alla versione su Spotify).
+    /// Vale per tutte le canzoni o solo per quella in corso (lo stesso testo su LRCLIB può essere sfasato
+    /// rispetto alla versione su Spotify), secondo `nudgeAllSongs`. In entrambi i casi viene ricordata.
     func nudgeSyncOffset(by delta: TimeInterval) {
-        if let id = currentTrack?.id {
+        if !nudgeAllSongs, let id = currentTrack?.id {
             setSongOffset(Self.clampedOffset(songOffset + delta), for: id)
         } else {
             syncOffset = Self.clampedOffset(syncOffset + delta)
         }
     }
 
-    static func clampedOffset(_ value: TimeInterval) -> TimeInterval {
+    nonisolated static func clampedOffset(_ value: TimeInterval) -> TimeInterval {
         min(5, max(-5, (value * 4).rounded() / 4)) // passi di 0,25 s
     }
 
@@ -150,6 +161,30 @@ final class NowPlayingViewModel {
 
     func resetSongOffset() {
         if let id = currentTrack?.id { setSongOffset(0, for: id) }
+    }
+
+    /// Trasforma la correzione della canzone in corso nella correzione fissa per tutte.
+    func makeSongOffsetFixed() {
+        guard songOffset != 0 else { return }
+        let result = Self.fixedOffset(adding: songOffset, to: syncOffset, songOffsets: songOffsets)
+        songOffsets = result.songOffsets
+        UserDefaults.standard.set(songOffsets, forKey: "songOffsets")
+        syncOffset = result.fixed
+        nudgeAllSongs = true
+    }
+
+    /// Le canzoni con la stessa identica correzione la perdono: adesso è compresa in quella fissa,
+    /// altrimenti verrebbe contata due volte.
+    nonisolated static func fixedOffset(
+        adding value: TimeInterval, to fixed: TimeInterval, songOffsets: [String: TimeInterval]
+    ) -> (fixed: TimeInterval, songOffsets: [String: TimeInterval]) {
+        (clampedOffset(fixed + value), songOffsets.filter { abs($0.value - value) > 0.01 })
+    }
+
+    func clearSongOffsets() {
+        songOffsets = [:]
+        UserDefaults.standard.set(songOffsets, forKey: "songOffsets")
+        widgetPublisher.invalidate()
     }
 
     private func setSongOffset(_ value: TimeInterval, for id: String) {

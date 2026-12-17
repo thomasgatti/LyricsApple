@@ -13,7 +13,7 @@ struct SettingsView: View {
                 Section {
                     Stepper(value: $bindableModel.syncOffset, in: -5...5, step: 0.25) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Anticipo del testo")
+                            Text("Correzione fissa del testo")
                             Text(String(format: "%+.2f secondi", model.syncOffset))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -22,10 +22,15 @@ struct SettingsView: View {
                     if model.syncOffset != 0 {
                         Button("Ripristina a 0") { model.syncOffset = 0 }
                     }
+                    if !model.songOffsets.isEmpty {
+                        Button("Cancella le correzioni delle singole canzoni (\(model.songOffsets.count))", role: .destructive) {
+                            model.clearSongOffsets()
+                        }
+                    }
                 } header: {
                     Text("Sincronizzazione")
                 } footer: {
-                    Text("Vale per tutte le canzoni. Se il testo arriva in ritardo rispetto alla voce, aumenta l'anticipo; se arriva troppo presto, diminuiscilo. I tasti − e + nella schermata del testo correggono invece solo la canzone in corso, e Lyrics se lo ricorda.")
+                    Text("Vale per tutte le canzoni e resta finché non la cambi. Se l'audio arriva in ritardo (CarPlay senza fili, casse Bluetooth) il testo è troppo presto: scendi sotto lo zero. Se il testo arriva tardi, sali. Nella schermata del testo tocca il numero tra − e + per scegliere se i tasti valgono per tutte le canzoni o solo per quella in corso: le due correzioni si sommano.")
                 }
 
                 Section("Schermo") {
