@@ -84,6 +84,8 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LyricsApple.app Payload/
+          # SpotifyiOS arriva in sola lettura: su Windows iloader non riuscirebbe a firmarlo.
+          chmod -R u+w Payload
           ls Payload/LyricsApple.app/Frameworks || true
           zip -qry LyricsApple.ipa Payload
           ls -la LyricsApple.ipa
