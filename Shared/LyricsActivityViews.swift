@@ -27,12 +27,17 @@ struct SmallLyricsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // Nella schermata CarPlay con la mappa il riquadro è basso e largo: lì togliamo titolo e riga
-            // successiva (il titolo c'è già nel riquadro di Spotify) e lasciamo tutto lo spazio alla riga cantata,
-            // che va a capo e si rimpicciolisce quanto serve per stare intera, senza "…".
+            // Nella schermata CarPlay con la mappa il riquadro è basso e largo: lì il titolo è piccolo, la riga
+            // successiva non c'è e quasi tutto lo spazio va alla riga cantata, che va a capo e si
+            // rimpicciolisce quanto serve per stare intera, senza "…".
             let compact = geometry.size.height < 120
-            VStack(alignment: .leading, spacing: compact ? 3 : 4) {
-                if !compact {
+            VStack(alignment: .leading, spacing: compact ? 1 : 4) {
+                if compact {
+                    Text(state.title)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                } else {
                     HStack(spacing: 4) {
                         Image(systemName: state.isPlaying ? "quote.bubble.fill" : "pause.fill")
                             .font(.caption2)
