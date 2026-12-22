@@ -99,6 +99,12 @@ final class LiveActivityStateTests: XCTestCase {
         XCTAssertTrue(log.entries[0].hasSuffix("evento \(EventLog.limit + 4)"))
     }
 
+    func testAudioRetriesCoverTheExtraTimeGivenByIOS() {
+        let total = BackgroundKeepAlive.retryDelays.reduce(0, +)
+        XCTAssertGreaterThan(total, 25)
+        XCTAssertLessThanOrEqual(total, 30)
+    }
+
     // MARK: Righe a coppie a iPhone bloccato
 
     private let fastLines = [

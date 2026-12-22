@@ -25,6 +25,8 @@ struct LyricsActivityAttributes: ActivityAttributes {
         /// Inizio e fine del brano: barra di avanzamento che si muove da sola.
         var songStart: Date?
         var songEnd: Date?
+        /// Lyrics non manda aggiornamenti da troppo: la riga mostrata non è più quella giusta.
+        var isStale = false
     }
 }
 
@@ -34,10 +36,14 @@ extension LyricsActivityAttributes.ContentState {
     func staleVersion() -> Self {
         var copy = self
         copy.isPlaying = false
+        copy.isStale = true
         copy.nextLine = "Testo fermo: apri Lyrics per riprendere"
         copy.afterNextLine = ""
         return copy
     }
+
+    /// "Titolo · Artista", per gli spazi con una riga sola.
+    var heading: String { artist.isEmpty ? title : "\(title) · \(artist)" }
 
     /// Uguale a parte piccole differenze negli orari (dovute ai controlli periodici su Spotify):
     /// in quel caso non serve aggiornare la Live Activity.

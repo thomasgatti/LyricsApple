@@ -26,6 +26,7 @@ struct LyricsContainer: View {
                     actionTitle: "Riprova",
                     action: model.retryLyrics
                 )
+                ChangeVersionButton()
             case .failed(let message):
                 MessageView(
                     title: "Impossibile caricare il testo",
@@ -43,7 +44,7 @@ struct LyricsContainer: View {
                 Text(lyrics.isSynced ? "Testo sincronizzato · \(lyrics.source)" : "Testo non sincronizzato · \(lyrics.source)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(.bottom, 6)
+                ChangeVersionButton()
             }
         }
     }
@@ -58,7 +59,7 @@ struct SyncNudgeBar: View {
             Button { model.nudgeSyncOffset(by: -0.5) } label: {
                 Label("Ritarda", systemImage: "minus")
                     .labelStyle(.iconOnly)
-                    .frame(width: 36, height: 30)
+                    .frame(width: 44, height: 36)
             }
             .accessibilityLabel("Testo più tardi di mezzo secondo")
 
@@ -81,7 +82,7 @@ struct SyncNudgeBar: View {
             Button { model.nudgeSyncOffset(by: 0.5) } label: {
                 Label("Anticipa", systemImage: "plus")
                     .labelStyle(.iconOnly)
-                    .frame(width: 36, height: 30)
+                    .frame(width: 44, height: 36)
             }
             .accessibilityLabel("Testo prima di mezzo secondo")
         }
@@ -93,6 +94,12 @@ struct SyncNudgeBar: View {
     }
 }
 
+/// Dimensione del testo nell'app, scelta in Impostazioni → Schermo.
+enum LyricsTextSize {
+    static let key = "lyricsTextScale"
+    static let range = 0.8...1.6
+}
+
 /// Testo sincronizzato: la riga corrente è evidenziata e centrata automaticamente.
 struct SyncedLyricsView: View {
     @Environment(NowPlayingViewModel.self) private var model
@@ -100,14 +107,21 @@ struct SyncedLyricsView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.2)) { context in
+            // `equatable`: cinque volte al secondo controlliamo la riga, ma ridisegniamo solo quando cambia.
             LyricsScroll(lines: lyrics.lines, currentIndex: model.currentLineIndex(at: context.date))
+                .equatable()
         }
     }
 }
 
-private struct LyricsScroll: View {
+private struct LyricsScroll: View, Equatable {
     let lines: [LyricLine]
     let currentIndex: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.currentIndex == rhs.currentIndex && lhs.lines == rhs.lines
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -128,7 +142,7 @@ private struct LyricsScroll: View {
             }
             .onChange(of: currentIndex) { _, newIndex in
                 guard let newIndex else { return }
-                withAnimation(.easeInOut(duration: 0.45)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
                     proxy.scrollTo(newIndex, anchor: Self.anchor)
                 }
             }
@@ -149,22 +163,27 @@ private struct LyricLineView: View {
 
     let text: String
     let state: LineState
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(LyricsTextSize.key) private var textScale = 1.0
+    /// Segue anche la dimensione del testo scelta nelle Impostazioni dell'iPhone.
+    @ScaledMetric(relativeTo: .title) private var baseSize: CGFloat = 28
 
     var body: some View {
         Text(text.isEmpty ? "♪" : text)
-            .font(.system(size: 28, weight: .bold, design: .rounded))
+            .font(.system(size: baseSize * textScale, weight: .bold, design: .rounded))
             .foregroundStyle(color)
             .scaleEffect(state == .current ? 1.0 : 0.96, anchor: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .animation(.easeInOut(duration: 0.3), value: state)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: state)
             .accessibilityAddTraits(state == .current ? .isSelected : [])
     }
 
     private var color: Color {
         switch state {
         case .current: return .white
-        case .past: return .white.opacity(0.3)
-        case .upcoming: return .white.opacity(0.5)
+        case .past: return .white.opacity(contrast == .increased ? 0.65 : 0.35)
+        case .upcoming: return .white.opacity(contrast == .increased ? 0.8 : 0.55)
         }
     }
 }
@@ -172,13 +191,15 @@ private struct LyricLineView: View {
 /// Testo senza tempi: semplice scorrimento manuale.
 struct PlainLyricsView: View {
     let lyrics: Lyrics
+    @AppStorage(LyricsTextSize.key) private var textScale = 1.0
+    @ScaledMetric(relativeTo: .title2) private var baseSize: CGFloat = 22
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(lyrics.lines) { line in
                     Text(line.text.isEmpty ? " " : line.text)
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                        .font(.system(size: baseSize * textScale, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.9))
                 }
             }

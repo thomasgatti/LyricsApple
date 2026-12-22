@@ -33,10 +33,17 @@ struct SmallLyricsView: View {
             let compact = geometry.size.height < 120
             VStack(alignment: .leading, spacing: compact ? 1 : 4) {
                 if compact {
-                    Text(state.title)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        if state.isStale {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        } else if !state.isPlaying {
+                            Image(systemName: "pause.fill")
+                        }
+                        Text(state.isStale ? "Testo fermo: apri Lyrics" : state.heading)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(state.isStale ? AnyShapeStyle(LyricsPalette.accent) : AnyShapeStyle(.white.opacity(0.7)))
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: state.isPlaying ? "quote.bubble.fill" : "pause.fill")
@@ -51,7 +58,7 @@ struct SmallLyricsView: View {
                 VStack(alignment: .leading, spacing: compact ? 3 : 4) {
                     Text(state.currentLine)
                         .font(.system(size: compact ? 20 : 30, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.white.opacity(state.isStale ? 0.45 : 1))
                         .lineLimit(compact ? 3 : 4)
                         .minimumScaleFactor(0.35)
                         .allowsTightening(true)

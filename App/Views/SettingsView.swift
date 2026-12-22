@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Environment(NowPlayingViewModel.self) private var model
     @Environment(SpotifyAuthService.self) private var auth
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(LyricsTextSize.key) private var textScale = 1.0
 
     var body: some View {
         @Bindable var bindableModel = model
@@ -30,6 +31,14 @@ struct SettingsView: View {
 
                 Section("Schermo") {
                     Toggle("Mantieni lo schermo acceso", isOn: $bindableModel.keepScreenOn)
+                    Stepper(value: $textScale, in: LyricsTextSize.range, step: 0.1) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Dimensione del testo")
+                            Text("\(Int((textScale * 100).rounded()))%")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 Section {

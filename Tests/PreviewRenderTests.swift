@@ -91,6 +91,13 @@ final class PreviewRenderTests: XCTestCase {
                 }
             }
 
+            section("CarPlay · in pausa  ·  quando Lyrics è stata sospesa") {
+                HStack(spacing: 16) {
+                    activityTile(SmallLyricsView(state: activityState(current: long, playing: false)), size: CGSize(width: 180, height: 80))
+                    activityTile(SmallLyricsView(state: activityState(current: long).staleVersion()), size: CGSize(width: 180, height: 80))
+                }
+            }
+
             section("A iPhone bloccato · due righe veloci insieme") {
                 HStack(spacing: 16) {
                     activityTile(SmallLyricsView(state: activityState(current: "Prima riga breve e veloce\nseconda riga subito dopo")), size: CGSize(width: 250, height: 80))

@@ -310,6 +310,20 @@ final class NowPlayingViewModel {
         loadLyrics(for: track, bypassCache: true)
     }
 
+    func lyricsAlternatives(for track: Track) async throws -> [LyricsAlternative] {
+        try await lyricsService.alternatives(for: track)
+    }
+
+    /// Versione del testo scelta a mano: resta salvata per quella canzone. La correzione dei secondi
+    /// era riferita ai tempi della versione precedente, quindi riparte da zero.
+    func chooseLyrics(_ lyrics: Lyrics, for track: Track) {
+        lyricsService.cache.save(.lyrics(lyrics), trackID: track.id)
+        setSongOffset(0, for: track.id)
+        guard currentTrackID == track.id else { return }
+        lyricsTask?.cancel()
+        lyricsState = .loaded(lyrics)
+    }
+
     func networkRestored() {
         bannerMessage = nil
         if case .failed = lyricsState { retryLyrics() }
@@ -662,6 +676,10 @@ final class NowPlayingViewModel {
                 // Canzoni aggiunte o tolte dalla coda: la ricontrolliamo ogni 30 secondi.
                 refreshQueue()
             }
+            // Testo non caricato per un problema di rete: riproviamo da soli, senza dover aprire Lyrics.
+            if case .failed = lyricsState, now.timeIntervalSince(lastLyricsAttempt) > Self.lyricsRetryInterval {
+                loadLyrics(for: track, bypassCache: false)
+            }
             guard snapshot.isPlaying else { return idleDelay(now: now) }
             idleSince = nil
             // Dopo una risposta lenta ricontrolliamo subito per correggere la posizione.
@@ -734,9 +752,13 @@ final class NowPlayingViewModel {
 
     // MARK: - Testi
 
+    @ObservationIgnored private var lastLyricsAttempt = Date.distantPast
+    static let lyricsRetryInterval: TimeInterval = 15
+
     private func loadLyrics(for track: Track, bypassCache: Bool) {
         lyricsTask?.cancel()
         lyricsState = .loading
+        lastLyricsAttempt = Date()
         let service = lyricsService
         lyricsTask = Task { [weak self] in
             do {

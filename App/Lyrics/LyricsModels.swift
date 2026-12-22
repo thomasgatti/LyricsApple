@@ -47,6 +47,41 @@ enum LyricsResult: Equatable, Codable {
     case notFound
 }
 
+/// Quando iniziano la prima e l'ultima riga cantata: bastano a capire se due testi hanno gli stessi tempi.
+struct LyricsTiming: Equatable {
+    let start: TimeInterval
+    let end: TimeInterval
+
+    func matches(_ other: LyricsTiming) -> Bool {
+        abs(start - other.start) < 0.6 && abs(end - other.end) < 1.5
+    }
+}
+
+extension LyricsResult {
+    /// `nil` se il testo non è sincronizzato.
+    var timing: LyricsTiming? {
+        guard case .lyrics(let lyrics) = self, lyrics.isSynced else { return nil }
+        let times = lyrics.lines.filter { !$0.text.isEmpty }.compactMap(\.time)
+        guard let first = times.first, let last = times.last else { return nil }
+        return LyricsTiming(start: first, end: last)
+    }
+
+    var isSynced: Bool { timing != nil }
+}
+
+/// Una delle versioni del testo tra cui scegliere a mano.
+struct LyricsAlternative: Identifiable, Equatable {
+    let id: Int
+    let lyrics: Lyrics
+    let votes: Int
+    let start: TimeInterval
+
+    var summary: String {
+        let tenths = Int((start * 10).rounded())
+        return String(format: "Parte a %d:%02d,%d", tenths / 600, tenths / 10 % 60, tenths % 10)
+    }
+}
+
 struct LyricsQuery: Equatable {
     let title: String
     let artist: String
@@ -64,6 +99,12 @@ extension LyricsQuery {
 protocol LyricsProvider: Sendable {
     var name: String { get }
     func fetchLyrics(for query: LyricsQuery) async throws -> LyricsResult
+    /// Versioni con tempi diversi dello stesso testo, dalla più probabile.
+    func alternatives(for query: LyricsQuery) async throws -> [LyricsAlternative]
+}
+
+extension LyricsProvider {
+    func alternatives(for query: LyricsQuery) async throws -> [LyricsAlternative] { [] }
 }
 
 enum LyricsError: LocalizedError {

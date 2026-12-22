@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UIKit
 
 /// Mantiene Lyrics attiva quando l'iPhone è bloccato o l'app è in background, così Live Activity
 /// e widget (schermata di blocco e CarPlay) continuano a seguire il testo.
@@ -40,7 +41,11 @@ final class BackgroundKeepAlive {
                 MainActor.assumeIsolated {
                     guard let self, self.wantsToRun else { return }
                     if isInterruptionBegin {
-                        EventLog.shared.add("Audio di sottofondo interrotto (Siri, chiamata, navigatore…)")
+                        if self.interruptedAt == nil {
+                            self.interruptedAt = Date()
+                            EventLog.shared.add("Audio di sottofondo interrotto (Siri, chiamata, navigatore…)")
+                        }
+                        self.beginGracePeriod()
                     } else if isInterruption {
                         EventLog.shared.add("Fine interruzione audio: riparto")
                     } else if rebuild {
@@ -60,18 +65,53 @@ final class BackgroundKeepAlive {
     }
 
     private var retryTask: Task<Void, Never>?
+    /// Inizio dell'interruzione in corso (nil = nessuna).
+    private var interruptedAt: Date?
+    private var graceTask: UIBackgroundTaskIdentifier = .invalid
 
-    /// Tentativi ravvicinati di ripartenza (0,5 – 1 – 2 – 4 – 8 secondi), finché l'app è ancora sveglia.
+    /// Attese tra un tentativo e l'altro: fitte all'inizio, poi più rade, per circa 30 secondi in tutto.
+    nonisolated static let retryDelays: [Double] = [0.5, 0.5, 1, 1, 1, 1] + Array(repeating: 2, count: 12)
+
     private func scheduleRetries() {
         retryTask?.cancel()
         retryTask = Task { [weak self] in
-            for delay in [0.5, 1, 2, 4, 8] {
+            for delay in Self.retryDelays {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
-                if self.isRunning { continue }
-                self.ensureRunning()
+                if self.isRunning { self.noteRunning() } else { self.ensureRunning() }
+            }
+            self?.endGracePeriod()
+        }
+    }
+
+    /// Senza audio iOS sospenderebbe Lyrics dopo pochi secondi: chiediamo il tempo extra che concede
+    /// (di solito una trentina di secondi) per riuscire a far ripartire il silenzio.
+    private func beginGracePeriod() {
+        guard graceTask == .invalid else { return }
+        graceTask = UIApplication.shared.beginBackgroundTask(withName: "Ripresa audio") { [weak self] in
+            MainActor.assumeIsolated {
+                EventLog.shared.add("Interruzione lunga: iOS può sospendere Lyrics")
+                self?.endGracePeriod()
             }
         }
+    }
+
+    private func endGracePeriod() {
+        guard graceTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(graceTask)
+        graceTask = .invalid
+    }
+
+    /// L'audio sta andando: chiude l'eventuale interruzione e la annota nel registro.
+    private func noteRunning() {
+        if let start = interruptedAt {
+            EventLog.shared.add(String(format: "Audio di sottofondo ripartito dopo %.0f s", Date().timeIntervalSince(start)))
+        } else if lastFailure != nil {
+            EventLog.shared.add("Audio di sottofondo ripartito")
+        }
+        interruptedAt = nil
+        lastFailure = nil
+        endGracePeriod()
     }
 
     func start() {
@@ -95,10 +135,7 @@ final class BackgroundKeepAlive {
                 restartCount += 1
             }
             if player?.play() == true {
-                if lastFailure != nil {
-                    EventLog.shared.add("Audio di sottofondo ripartito")
-                    lastFailure = nil
-                }
+                noteRunning()
             } else {
                 noteFailure("play non riuscito")
             }
@@ -119,6 +156,8 @@ final class BackgroundKeepAlive {
     func stop() {
         wantsToRun = false
         retryTask?.cancel()
+        interruptedAt = nil
+        endGracePeriod()
         player?.stop()
         player = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

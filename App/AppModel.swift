@@ -10,6 +10,8 @@ final class AppModel {
     let nowPlaying: NowPlayingViewModel
 
     private init() {
+        // Se compare senza che tu abbia aperto l'app, iOS l'aveva chiusa e poi rilanciata.
+        EventLog.shared.add("Lyrics avviata da zero")
         auth = SpotifyAuthService()
         nowPlaying = NowPlayingViewModel(auth: auth)
     }

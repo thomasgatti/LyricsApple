@@ -7,8 +7,15 @@ import Foundation
 @Observable
 final class EventLog {
     static let shared = EventLog()
-    static let limit = 40
+    static let limit = 80
     private static let key = "eventLog"
+
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "it_IT")
+        formatter.dateFormat = "dd/MM HH:mm:ss"
+        return formatter
+    }()
 
     private(set) var entries: [String]
 
@@ -17,7 +24,7 @@ final class EventLog {
     }
 
     func add(_ message: String, at date: Date = Date()) {
-        let time = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+        let time = Self.formatter.string(from: date)
         entries.insert("\(time)  \(message)", at: 0)
         if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
         UserDefaults.standard.set(entries, forKey: Self.key)
